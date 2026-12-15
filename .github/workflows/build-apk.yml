@@ -32,6 +32,8 @@ jobs:
           mkdir -p source
           unzip -q "iAbusarhDroid-GitHub-Build.zip" -d source
 
+          echo "Searching for Android project..."
+
           APP_GRADLE=$(find source -type f \( \
             -path "*/app/build.gradle" -o \
             -path "*/app/build.gradle.kts" \
@@ -55,11 +57,14 @@ jobs:
           java-version: '17'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@v3
 
       - name: Install Android SDK
         run: |
-          sdkmanager --install \
+          yes | sdkmanager --licenses || true
+
+          sdkmanager \
+            "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
@@ -68,10 +73,47 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Fix Java and Kotlin JVM targets
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/fix-jvm.gradle" <<'EOF'
+          allprojects {
+              tasks.withType(
+                  org.gradle.api.tasks.compile.JavaCompile
+              ).configureEach {
+                  sourceCompatibility = '17'
+                  targetCompatibility = '17'
+              }
+
+              tasks.configureEach { task ->
+                  if (task.name.toLowerCase().contains('kotlin')) {
+                      if (task.hasProperty('kotlinOptions')) {
+                          task.kotlinOptions.jvmTarget = '17'
+                      }
+                  }
+              }
+          }
+          EOF
+
       - name: Build APK
         run: |
-          gradle -p "${{ steps.extract.outputs.project_dir }}" \
-            --no-daemon :app:assembleDebug
+          gradle \
+            -I "$RUNNER_TEMP/fix-jvm.gradle" \
+            -p "${{ steps.extract.outputs.project_dir }}" \
+            --no-daemon \
+            :app:assembleDebug
+
+      - name: Verify APK
+        shell: bash
+        run: |
+          APK="${{ steps.extract.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -f "$APK" ]; then
+            echo "ERROR: APK was not generated!"
+            exit 1
+          fi
+
+          ls -lh "$APK"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -79,3 +121,4 @@ jobs:
           name: iAbusarhDroid-APK
           path: ${{ steps.extract.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 14

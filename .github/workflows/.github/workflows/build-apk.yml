@@ -4,38 +4,44 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract project
-        run: unzip -q iAbusarhDroid-GitHub-Build.zip -d source
+      - name: Extract Android project
+        run: |
+          unzip -q iAbusarhDroid-GitHub-Build.zip -d source
+          test -f source/iAbusarhDroid-AndroidStudio/app/build.gradle || test -f source/iAbusarhDroid-AndroidStudio/app/build.gradle.kts
 
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - name: Set up Java
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
       - name: Install SDK
-        run: sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Setup Gradle
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
       - name: Build APK
-        run: gradle -p source/iAbusarhDroid-AndroidStudio --no-daemon :app:assembleDebug
+        run: |
+          gradle -p source/iAbusarhDroid-AndroidStudio --no-daemon :app:assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

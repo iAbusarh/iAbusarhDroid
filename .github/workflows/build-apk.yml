@@ -7,28 +7,40 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Checkout repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. Extract Android project
       - name: Extract project
         id: extract
         shell: bash
         run: |
           set -e
 
-          if [ ! -f "iAbusarhDroid-GitHub-Build.zip" ]; then
+          ZIP_FILE="iAbusarhDroid-GitHub-Build.zip"
+
+          echo "Checking ZIP file..."
+
+          if [ ! -f "$ZIP_FILE" ]; then
             echo "ERROR: ZIP file not found!"
             ls -la
             exit 1
           fi
 
           mkdir -p source
-          unzip -q iAbusarhDroid-GitHub-Build.zip -d source
+
+          unzip -oq "$ZIP_FILE" -d source
+
+          echo "Searching for Android project..."
 
           APP_GRADLE=$(find source -type f \( \
             -path "*/app/build.gradle" -o \
@@ -43,70 +55,116 @@ jobs:
 
           PROJECT_DIR=$(dirname "$(dirname "$APP_GRADLE")")
 
-          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Found project: $PROJECT_DIR"
+          echo "Android project: $PROJECT_DIR"
 
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+      # 3. Setup Java 17
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
+      # 4. Setup Android SDK
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools'
+        uses: android-actions/setup-android@v3
 
-      - name: Install Android SDK packages
+      # 5. Install Android SDK packages
+      - name: Install Android SDK
+        shell: bash
         run: |
-          sdkmanager \
+          set -e
+
+          yes | sdkmanager --licenses
+
+          sdkmanager --install \
+            "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
+          echo "Android SDK installed successfully"
+
+      # 6. Setup Gradle
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Configure Java 17
+      # 7. Fix Java and Kotlin JVM targets
+      - name: Fix Java and Kotlin JVM targets
         shell: bash
         run: |
           cat > "$RUNNER_TEMP/fix-jvm.gradle" <<'EOF'
           allprojects {
-              tasks.withType(
-                  org.gradle.api.tasks.compile.JavaCompile
-              ).configureEach {
-                  sourceCompatibility = '17'
-                  targetCompatibility = '17'
+              afterEvaluate {
+                  tasks.withType(
+                      org.gradle.api.tasks.compile.JavaCompile
+                  ).configureEach {
+                      sourceCompatibility = '17'
+                      targetCompatibility = '17'
+                  }
+
+                  tasks.matching {
+                      it.name.toLowerCase().contains('kotlin')
+                          && it.hasProperty('kotlinOptions')
+                  }.configureEach {
+                      kotlinOptions {
+                          jvmTarget = '17'
+                      }
+                  }
               }
           }
           EOF
 
+      # 8. Build APK
       - name: Build APK
+        shell: bash
         run: |
-          gradle \
-            -I "$RUNNER_TEMP/fix-jvm.gradle" \
-            -p "${{ steps.extract.outputs.project_dir }}" \
-            --no-daemon \
-            :app:assembleDebug
+          set -e
 
+          PROJECT_DIR="${{ steps.extract.outputs.project_dir }}"
+
+          echo "Building Android APK..."
+
+          if [ -f "$PROJECT_DIR/gradlew" ]; then
+            chmod +x "$PROJECT_DIR/gradlew"
+
+            "$PROJECT_DIR/gradlew" \
+              -p "$PROJECT_DIR" \
+              --no-daemon \
+              --stacktrace \
+              -I "$RUNNER_TEMP/fix-jvm.gradle" \
+              :app:assembleDebug
+          else
+            gradle \
+              -p "$PROJECT_DIR" \
+              --no-daemon \
+              --stacktrace \
+              -I "$RUNNER_TEMP/fix-jvm.gradle" \
+              :app:assembleDebug
+          fi
+
+      # 9. Verify APK
       - name: Verify APK
         shell: bash
         run: |
           APK="${{ steps.extract.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk"
 
           if [ ! -f "$APK" ]; then
-            echo "ERROR: APK not generated!"
+            echo "ERROR: APK was not generated!"
+            find "${{ steps.extract.outputs.project_dir }}/app/build/outputs" -type f || true
             exit 1
           fi
 
-          echo "APK generated successfully:"
+          echo "APK successfully generated!"
           ls -lh "$APK"
 
+      # 10. Upload APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: iAbusarhDroid-APK
           path: ${{ steps.extract.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7

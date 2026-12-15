@@ -1,61 +1,110 @@
+
 name: Build Android APK
+
 on:
   workflow_dispatch:
   push:
     branches:
       - main
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
+      # 1. Download repository
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # 2. Extract Android project
       - name: Extract project
         id: extract
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
+
+          ZIP="iAbusarhDroid-GitHub-Build.zip"
+
           echo "Checking ZIP file..."
-          if [ ! -f "iAbusarhDroid-GitHub-Build.zip" ]; then
+
+          if [ ! -f "$ZIP" ]; then
             echo "ERROR: ZIP file not found!"
-            echo "Repository files:"
             ls -la
             exit 1
           fi
+
           mkdir -p source
-          unzip -q "iAbusarhDroid-GitHub-Build.zip" -d source
+          unzip -q "$ZIP" -d source
+
           echo "Searching for Android project..."
+
           APP_GRADLE=$(find source -type f \( \
             -path "*/app/build.gradle" -o \
             -path "*/app/build.gradle.kts" \
           \) -print -quit)
+
           if [ -z "$APP_GRADLE" ]; then
-            echo "ERROR: Android app Gradle file not found!"
-            echo "Extracted files:"
+            echo "ERROR: app/build.gradle not found!"
             find source -maxdepth 5 -type f | head -100
             exit 1
           fi
+
           PROJECT_DIR=$(dirname "$(dirname "$APP_GRADLE")")
-          echo "Android project found: $PROJECT_DIR"
+
+          if [ ! -f "$PROJECT_DIR/settings.gradle" ] && \
+             [ ! -f "$PROJECT_DIR/settings.gradle.kts" ]; then
+            echo "ERROR: settings.gradle not found!"
+            exit 1
+          fi
+
+          echo "Project found: $PROJECT_DIR"
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+      # 3. Install Java 17
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
+      # 4. Setup Android SDK
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+
+      # 5. Accept all Android SDK licenses
+      - name: Accept Android SDK Licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          yes | sdkmanager --licenses || true
+
+          sdkmanager --licenses
+
+      # 6. Install Android SDK packages
       - name: Install Android SDK
         run: |
-          sdkmanager --licenses
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      # 7. Setup Gradle
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+
+      # 8. Build APK
       - name: Build APK
         run: |
-          gradle -p "${{ steps.extract.outputs.project_dir }}" --no-daemon :app:assembleDebug
+          gradle \
+            -p "${{ steps.extract.outputs.project_dir }}" \
+            --no-daemon \
+            --stacktrace \
+            :app:assembleDebug
+
+      # 9. Upload APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
